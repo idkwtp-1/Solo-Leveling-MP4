@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import type { Gate, Track } from "@/lib/shadow-data";
-import { ARTIST } from "@/lib/shadow-data";
-import { Play, Trash2 } from "lucide-react";
+import { ALL_SONGS_GATE_ID, type Gate, type Track, ARTIST } from "@/lib/shadow-data";
+import { ArrowUpDown, Play, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isNativeAndroid } from "@/lib/storage/nativeLibrary";
 import { ConfirmDialog } from "@/components/Shadow/ConfirmDialog";
@@ -18,6 +17,11 @@ type Props = {
   onUnassign?: (trackId: string) => void;
   onDelete?: (track: Track) => void;
   gates?: Gate[];
+  assignments?: Record<string, string>;
+  sortOrder?: "oldest" | "newest";
+  onToggleSortOrder?: () => void;
+  skipEntranceAnimation?: boolean;
+  onGateShuffle?: () => void;
   isOffline?: boolean;
   cachedTrackIds?: Set<string>;
 };
@@ -32,10 +36,15 @@ export function TrackList({
   onUnassign,
   onDelete,
   gates,
+  assignments,
+  sortOrder = "oldest",
+  onToggleSortOrder,
+  skipEntranceAnimation = false,
   isOffline = false,
   cachedTrackIds = new Set(),
 }: Props) {
   const [trackToDelete, setTrackToDelete] = useState<Track | null>(null);
+  const isAllSongs = gate.id === ALL_SONGS_GATE_ID;
 
   return (
     <div className="space-y-2">
@@ -52,7 +61,17 @@ export function TrackList({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="font-mono text-[9px] text-border tracking-[0.2em]">
+          {isAllSongs && onToggleSortOrder && (
+            <button
+              onClick={onToggleSortOrder}
+              title="Toggle addition order (oldest / newest)"
+              className="flex items-center gap-1 font-mono text-[9px] border border-amber-400/40 hover:border-amber-300 text-amber-300 bg-amber-950/20 px-2 py-0.5 rounded-sm transition-colors cursor-pointer tap-press"
+            >
+              <ArrowUpDown className="w-2.5 h-2.5" />
+              {sortOrder === "oldest" ? "ADDED: OLDEST" : "ADDED: NEWEST"}
+            </button>
+          )}
+          <span className="hidden sm:inline font-mono text-[9px] text-border tracking-[0.2em]">
             SYSTEM PLAYLIST
           </span>
           {onClose && (
@@ -85,12 +104,18 @@ export function TrackList({
             const active = t.id === activeId;
             const isTrackDisabled = !isNativeAndroid() && isOffline && !cachedTrackIds.has(t.id);
 
+            const assignedGateId = isAllSongs ? (assignments?.[t.id] ?? null) : gate.id;
+
             return (
               <motion.li
                 key={t.id}
-                initial={{ opacity: 0, y: 6 }}
+                initial={skipEntranceAnimation ? false : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.18, delay: Math.min(index * 0.02, 0.25) }}
+                transition={
+                  skipEntranceAnimation
+                    ? { duration: 0 }
+                    : { duration: 0.18, delay: Math.min(index * 0.02, 0.25) }
+                }
               >
                 <div
                   className={cn(
@@ -155,9 +180,10 @@ export function TrackList({
                       {/* Gate Transfer Dropdown (Compact rank badge only: S, A, B, etc.) */}
                       <GateSelectDropdown
                         gates={gates}
-                        selectedGateId={gate.id}
+                        selectedGateId={assignedGateId}
+                        placeholder="—"
                         onSelect={(gateId) => {
-                          if (gateId !== gate.id) {
+                          if (gateId !== assignedGateId) {
                             onReassign(t.id, gateId);
                           }
                         }}
@@ -166,13 +192,15 @@ export function TrackList({
                       />
 
                       {/* Unassign (Unbind) Button */}
-                      <button
-                        onClick={() => onUnassign(t.id)}
-                        title="Unassign track"
-                        className="border border-red-500/40 hover:border-red-500 hover:bg-red-950/30 text-red-400 font-mono text-[8px] px-2 py-1 min-h-[28px] rounded-xs transition-all tracking-wider flex items-center justify-center cursor-pointer tap-press"
-                      >
-                        UNBIND
-                      </button>
+                      {(!isAllSongs || assignedGateId) && (
+                        <button
+                          onClick={() => onUnassign(t.id)}
+                          title="Unassign track"
+                          className="border border-red-500/40 hover:border-red-500 hover:bg-red-950/30 text-red-400 font-mono text-[8px] px-2 py-1 min-h-[28px] rounded-xs transition-all tracking-wider flex items-center justify-center cursor-pointer tap-press"
+                        >
+                          UNBIND
+                        </button>
+                      )}
 
                       {/* Delete Track Button */}
                       {onDelete && (

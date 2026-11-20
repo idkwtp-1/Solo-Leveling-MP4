@@ -5,6 +5,7 @@ import { TrackList } from "./TrackList";
 type Props = {
   gate: Gate;
   gates: Gate[];
+  allSongsGate?: Gate;
   activeId: string | null;
   onPlay: (t: Track) => void;
   onPickGate: (g: Gate) => void;
@@ -15,12 +16,15 @@ type Props = {
 export function SidebarQueue({
   gate,
   gates,
+  allSongsGate,
   activeId,
   onPlay,
   onPickGate,
   isOffline = false,
   cachedTrackIds = new Set(),
 }: Props) {
+  const queueGates = allSongsGate ? [allSongsGate, ...gates] : gates;
+
   return (
     <aside className="panel-clip neon-border bg-surface/60 backdrop-blur p-4 h-full overflow-y-auto">
       <div className="flex items-center justify-between mb-3">
@@ -29,7 +33,7 @@ export function SidebarQueue({
         </span>
       </div>
       <div className="flex gap-1 mb-4 overflow-x-auto -mx-1 px-1 pb-1">
-        {gates.map((g) => {
+        {queueGates.map((g) => {
           const hasCached = g.tracks.some((t) => cachedTrackIds.has(t.id));
           const isGateDisabled = !isNativeAndroid() && isOffline && !hasCached;
 

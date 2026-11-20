@@ -1,4 +1,5 @@
 export const ARTIST = "SLPlayer Project" as const;
+export const ALL_SONGS_GATE_ID = "__all_songs__" as const;
 
 export type Track = {
   id: string;

@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ALL_SONGS_GATE_ID,
   GATES,
   NEW_UNASSIGNED_TRACKS,
   ARTIST,
@@ -414,6 +415,24 @@ function ShadowPlayerPage() {
     });
   }, [baseGates, assignments, trackInventory]);
 
+  const [allSongsOrder, setAllSongsOrder] = useState<"oldest" | "newest">("oldest");
+
+  const allSongsGate = useMemo<Gate>(() => {
+    const ordered =
+      allSongsOrder === "oldest" ? trackInventory : [...trackInventory].reverse();
+    const indexed = ordered.map((track, i) => ({
+      ...track,
+      index: String(i + 1).padStart(2, "0"),
+    }));
+    return {
+      id: ALL_SONGS_GATE_ID,
+      name: "ALL SONGS",
+      rank: "ALL",
+      code: "SYS-ALL",
+      tracks: indexed,
+    };
+  }, [trackInventory, allSongsOrder]);
+
   const unassignedTracks = useMemo(() => {
     return trackInventory.filter((t) => !assignments[t.id]);
   }, [assignments, trackInventory]);
@@ -435,9 +454,12 @@ function ShadowPlayerPage() {
   }, [gates]);
 
   const [activeGateId, setActiveGateId] = useState<string | null>(null);
+  const [activeQueueGateId, setActiveQueueGateId] = useState<string | null>(null);
   const [activeTrack, setActiveTrack] = useState<Track | null>(null);
   const [playing, setPlaying] = useState(false);
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
+  const savedScrollYRef = useRef<number>(0);
+  const returningFromPlayerRef = useRef<boolean>(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [monarchMode, setMonarchMode] = useState(false);
@@ -852,8 +874,11 @@ function ShadowPlayerPage() {
   }, []);
 
   const activeGate = useMemo(
-    () => gates.find((g) => g.id === activeGateId) ?? gates[0] ?? GATES[0],
-    [activeGateId, gates],
+    () => {
+      if (activeGateId === ALL_SONGS_GATE_ID) return allSongsGate;
+      return gates.find((g) => g.id === activeGateId) ?? gates[0] ?? GATES[0];
+    },
+    [activeGateId, gates, allSongsGate],
   );
 
   // Native connection listeners & clean up legacy service workers
@@ -1307,12 +1332,23 @@ function ShadowPlayerPage() {
     });
   };
 
+  const openPlayer = () => {
+    if (!isPlayerOpen && typeof window !== "undefined") {
+      savedScrollYRef.current = window.scrollY;
+    }
+    setIsPlayerOpen(true);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    }
+  };
+
   const handlePlay = (t: Track) => {
     setGlobalShuffleActive(false);
+    setActiveQueueGateId(activeGateId);
     setActiveTrack(t);
     setPlayedShuffleIds([t.id]);
     setPlaying(true);
-    setIsPlayerOpen(true);
+    openPlayer();
     playTrackSync(t);
   };
 
@@ -1326,10 +1362,11 @@ function ShadowPlayerPage() {
     }
     const randomTrack = playable[Math.floor(Math.random() * playable.length)];
     setGlobalShuffleActive(true);
+    setActiveQueueGateId(null);
     setActiveTrack(randomTrack);
     setPlayedShuffleIds([randomTrack.id]);
     setPlaying(true);
-    setIsPlayerOpen(true);
+    openPlayer();
     playTrackSync(randomTrack);
     toast.success("SYSTEM SHUFFLE: All gates randomized");
   };
@@ -1344,10 +1381,11 @@ function ShadowPlayerPage() {
     }
     const randomTrack = playable[Math.floor(Math.random() * playable.length)];
     setGlobalShuffleActive(false);
+    setActiveQueueGateId(activeGate.id);
     setActiveTrack(randomTrack);
     setPlayedShuffleIds([randomTrack.id]);
     setPlaying(true);
-    setIsPlayerOpen(true);
+    openPlayer();
     playTrackSync(randomTrack);
     toast.success(`GATE SHUFFLE: ${activeGate.name}`);
   };
@@ -1404,8 +1442,10 @@ function ShadowPlayerPage() {
             (t) => !isOffline || isTrackAvailableOffline(t, cachedTrackIds),
           )
         : (
-            gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id)) ||
-            activeGate
+            (activeQueueGateId === ALL_SONGS_GATE_ID || activeGateId === ALL_SONGS_GATE_ID
+              ? allSongsGate
+              : gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id)) ||
+                activeGate)
           ).tracks.filter(
             (t) => !isOffline || isTrackAvailableOffline(t, cachedTrackIds),
           );
@@ -1432,8 +1472,10 @@ function ShadowPlayerPage() {
       }
     } else {
       const currentGate =
-        gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id)) ||
-        activeGate;
+        activeQueueGateId === ALL_SONGS_GATE_ID || activeGateId === ALL_SONGS_GATE_ID
+          ? allSongsGate
+          : gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id)) ||
+            activeGate;
       const availableTracks = currentGate.tracks;
       const len = availableTracks.length;
       if (len === 0) return;
@@ -1531,8 +1573,10 @@ function ShadowPlayerPage() {
       }
     } else {
       const currentGate =
-        gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id)) ||
-        activeGate;
+        activeQueueGateId === ALL_SONGS_GATE_ID || activeGateId === ALL_SONGS_GATE_ID
+          ? allSongsGate
+          : gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id)) ||
+            activeGate;
       const availableTracks = currentGate.tracks;
       const len = availableTracks.length;
       if (len === 0) {
@@ -1634,6 +1678,7 @@ function ShadowPlayerPage() {
   };
 
   const handleClose = () => {
+    returningFromPlayerRef.current = true;
     setIsPlayerOpen(false);
   };
 
@@ -1886,14 +1931,26 @@ function ShadowPlayerPage() {
 
   const systemActive = isPlayerOpen && activeTrack !== null;
 
+  useLayoutEffect(() => {
+    if (!systemActive && returningFromPlayerRef.current && typeof window !== "undefined") {
+      const targetY = savedScrollYRef.current;
+      window.scrollTo({ top: targetY, behavior: "instant" as ScrollBehavior });
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: "instant" as ScrollBehavior });
+        returningFromPlayerRef.current = false;
+      });
+    }
+  }, [systemActive]);
+
   const playingGateName = useMemo(() => {
     if (globalShuffleActive) return "GLOBAL SHUFFLE";
+    if (activeQueueGateId === ALL_SONGS_GATE_ID) return allSongsGate.name;
     if (!activeTrack) return activeGate.name;
     return (
       gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id))?.name ||
       activeGate.name
     );
-  }, [activeTrack, gates, activeGate, globalShuffleActive]);
+  }, [activeTrack, gates, activeGate, globalShuffleActive, activeQueueGateId, allSongsGate.name]);
 
   // ─── Offline mode: render simple flat player only for Web PWA, NOT native Android! ───
   if (isOffline && hasMounted && !isNativeAndroid()) {
@@ -2123,6 +2180,7 @@ function ShadowPlayerPage() {
                       <div className="space-y-10 min-w-0">
                         <GatesGrid
                           gates={gates}
+                          allSongsGate={allSongsGate}
                           activeId={activeGateId}
                           onSelect={handleSelectGate}
                           isOffline={isOffline}
@@ -2136,10 +2194,18 @@ function ShadowPlayerPage() {
                           {activeGateId && (
                             <motion.div
                               key={activeGateId}
-                              initial={{ opacity: 0, scale: 0.96, y: 10, filter: "blur(6px)" }}
+                              initial={
+                                returningFromPlayerRef.current
+                                  ? false
+                                  : { opacity: 0, scale: 0.96, y: 10, filter: "blur(6px)" }
+                              }
                               animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
                               exit={{ opacity: 0, scale: 0.97, y: -6, filter: "blur(4px)" }}
-                              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                              transition={
+                                returningFromPlayerRef.current
+                                  ? { duration: 0 }
+                                  : { duration: 0.28, ease: [0.16, 1, 0.3, 1] }
+                              }
                             >
                               <TrackList
                                 gate={activeGate}
@@ -2151,6 +2217,14 @@ function ShadowPlayerPage() {
                                 onUnassign={handleUnassignTrack}
                                 onDelete={isLocalApp ? handleDeleteTrack : undefined}
                                 gates={gates}
+                                assignments={assignments}
+                                sortOrder={allSongsOrder}
+                                onToggleSortOrder={() =>
+                                  setAllSongsOrder((prev) =>
+                                    prev === "oldest" ? "newest" : "oldest",
+                                  )
+                                }
+                                skipEntranceAnimation={returningFromPlayerRef.current}
                                 onClose={() => setActiveGateId(null)}
                                 onGateShuffle={handleGateShuffle}
                               />
@@ -2167,7 +2241,7 @@ function ShadowPlayerPage() {
                           onNext={handleNext}
                           currentTime={currentTime}
                           duration={duration}
-                          onExpand={() => setIsPlayerOpen(true)}
+                          onExpand={openPlayer}
                           onSeek={handleSeek}
                         />
                         <AnimatePresence>
@@ -2235,6 +2309,7 @@ function ShadowPlayerPage() {
                         <SidebarQueue
                           gate={activeGate}
                           gates={gates}
+                          allSongsGate={allSongsGate}
                           activeId={activeTrack?.id ?? null}
                           onPlay={handlePlay}
                           onPickGate={handleSelectGate}
