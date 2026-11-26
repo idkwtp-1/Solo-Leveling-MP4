@@ -26,6 +26,7 @@ type Props = {
   setNormalizationEnabled: (enabled: boolean) => void;
   mobileAudioMode?: boolean;
   setMobileAudioMode?: (enabled: boolean) => void;
+  onResetDsp?: () => void;
   isMobile?: boolean;
 };
 
@@ -94,6 +95,7 @@ export function SettingsDrawer({
   setNormalizationEnabled,
   mobileAudioMode = false,
   setMobileAudioMode,
+  onResetDsp,
   isMobile = false,
 }: Props) {
   return (
@@ -242,19 +244,36 @@ export function SettingsDrawer({
                     <Volume2 className="h-3 w-3" />
                     MONARCH DSP ENGINE
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={dspEnabled}
-                      onChange={(e) => setDspEnabled(e.target.checked)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-7 h-4 bg-border/40 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-primary" />
-                  </label>
+                  <div className="flex items-center gap-2">
+                    {onResetDsp && (
+                      <button
+                        type="button"
+                        onClick={onResetDsp}
+                        className="font-mono text-[8px] px-1.5 py-0.5 border border-border/50 hover:border-primary text-muted-foreground hover:text-primary rounded-xs transition-colors cursor-pointer"
+                      >
+                        RESET EQ
+                      </button>
+                    )}
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={dspEnabled}
+                        onChange={(e) => setDspEnabled(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-7 h-4 bg-border/40 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-primary" />
+                    </label>
+                  </div>
                 </div>
 
+                {mobileAudioMode && (
+                  <div className="p-2 rounded bg-amber-950/40 border border-amber-500/40 text-[9px] text-amber-300 leading-snug">
+                    DIRECT AUDIO BYPASS ACTIVE — Turn OFF bypass to enable Monarch DSP.
+                  </div>
+                )}
+
                 <div
-                  className={`space-y-4 transition-all duration-200 ${dspEnabled ? "opacity-100 pointer-events-auto" : "opacity-30 pointer-events-none"}`}
+                  className={`space-y-4 transition-all duration-200 ${dspEnabled && !mobileAudioMode ? "opacity-100 pointer-events-auto" : "opacity-30 pointer-events-none"}`}
                 >
                   {/* EQ Sliders */}
                   <div className="space-y-3.5">
@@ -490,12 +509,18 @@ export function SettingsDrawer({
                 <span>DSP CORE:</span>
                 <span
                   className={
-                    dspEnabled
-                      ? "text-primary text-glow-blue"
-                      : "text-muted-foreground"
+                    mobileAudioMode
+                      ? "text-amber-400"
+                      : dspEnabled
+                        ? "text-primary text-glow-blue"
+                        : "text-muted-foreground"
                   }
                 >
-                  {dspEnabled ? "ACTIVE" : "BYPASSED"}
+                  {mobileAudioMode
+                    ? "DIRECT BYPASS"
+                    : dspEnabled
+                      ? "ACTIVE"
+                      : "OFF"}
                 </span>
               </div>
             </div>

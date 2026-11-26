@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { ALL_SONGS_GATE_ID, type Gate, type Track, ARTIST } from "@/lib/shadow-data";
-import { ArrowUpDown, Play, Trash2 } from "lucide-react";
+import { ArrowUpDown, Play, Shuffle, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isNativeAndroid } from "@/lib/storage/nativeLibrary";
 import { ConfirmDialog } from "@/components/Shadow/ConfirmDialog";
@@ -40,6 +40,7 @@ export function TrackList({
   sortOrder = "oldest",
   onToggleSortOrder,
   skipEntranceAnimation = false,
+  onGateShuffle,
   isOffline = false,
   cachedTrackIds = new Set(),
 }: Props) {
@@ -61,6 +62,16 @@ export function TrackList({
           </span>
         </div>
         <div className="flex items-center gap-2">
+          {onGateShuffle && gate.tracks.length > 1 && (
+            <button
+              onClick={onGateShuffle}
+              title={`Shuffle ${gate.name}`}
+              className="flex items-center gap-1 font-mono text-[9px] border border-primary/45 hover:border-primary text-primary bg-primary/10 px-2 py-0.5 min-h-[26px] rounded-sm transition-colors cursor-pointer tap-press"
+            >
+              <Shuffle className="w-2.5 h-2.5" />
+              SHUFFLE
+            </button>
+          )}
           {isAllSongs && onToggleSortOrder && (
             <button
               onClick={onToggleSortOrder}

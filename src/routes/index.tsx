@@ -37,6 +37,17 @@ import {
 } from "@/components/Shadow/GlobalOfflineProgress";
 import { GateSelectDropdown } from "@/components/Shadow/GateSelectDropdown";
 import { getAudioUrl, isNativeAndroid, loadNativeAssignments, saveNativeAssignments, ShadowAudio } from "@/lib/storage/nativeLibrary";
+import {
+  buildSequentialQueue,
+  buildShuffledQueue,
+  reorderUpcomingTracks,
+  unshuffleQueueKeepingCurrent,
+} from "@/lib/queue-engine";
+import {
+  computeEffectiveDspParams,
+  makeOverdriveCurve,
+  createDungeonImpulseResponse,
+} from "@/lib/dsp-engine";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -455,6 +466,11 @@ function ShadowPlayerPage() {
 
   const [activeGateId, setActiveGateId] = useState<string | null>(null);
   const [activeQueueGateId, setActiveQueueGateId] = useState<string | null>(null);
+  const [playbackQueue, setPlaybackQueue] = useState<Track[]>([]);
+  const [queueIndex, setQueueIndex] = useState<number>(0);
+  const [queueSourceGateId, setQueueSourceGateId] = useState<string | null>(null);
+  const [queueSourceName, setQueueSourceName] = useState<string>("");
+  const [isQueueShuffled, setIsQueueShuffled] = useState<boolean>(false);
   const [activeTrack, setActiveTrack] = useState<Track | null>(null);
   const [playing, setPlaying] = useState(false);
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
@@ -476,13 +492,18 @@ function ShadowPlayerPage() {
   // Web Audio refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const preAnalyserRef = useRef<AnalyserNode | null>(null);
   const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const bassFilterRef = useRef<BiquadFilterNode | null>(null);
   const midFilterRef = useRef<BiquadFilterNode | null>(null);
   const trebleFilterRef = useRef<BiquadFilterNode | null>(null);
+  const preDriveGainRef = useRef<GainNode | null>(null);
   const waveShaperRef = useRef<WaveShaperNode | null>(null);
+  const postDriveGainRef = useRef<GainNode | null>(null);
   const compressorRef = useRef<DynamicsCompressorNode | null>(null);
   const reverbRef = useRef<GainNode | null>(null);
+  const dryGainRef = useRef<GainNode | null>(null);
+  const convolverRef = useRef<ConvolverNode | null>(null);
   const normalizationGainRef = useRef<GainNode | null>(null);
 
   // Hidden references for Picture-in-Picture Mini-Player
@@ -568,22 +589,22 @@ function ShadowPlayerPage() {
     return () => clearInterval(interval);
   }, [isLocalApp, refetchTracks]);
 
-  const makeOverdriveCurve = (drive: number): Float32Array => {
-    const n_samples = 4096;
-    const curve = new Float32Array(n_samples);
-    if (drive <= 0) {
-      for (let i = 0; i < n_samples; i++) {
-        curve[i] = (i * 2) / n_samples - 1;
-      }
-      return curve;
+  const handleSetDspEnabled = (enabled: boolean) => {
+    setDspEnabled(enabled);
+    if (enabled && mobileAudioMode) {
+      handleSetMobileAudioMode(false);
+      toast.info("MONARCH DSP: Direct Audio Bypass disabled");
     }
-    const k = 1 + drive * 2.5;
-    const norm = Math.tanh(k);
-    for (let i = 0; i < n_samples; i++) {
-      const x = (i * 2) / n_samples - 1;
-      curve[i] = Math.tanh(k * x) / norm;
-    }
-    return curve;
+  };
+
+  const handleResetDsp = () => {
+    setBassGain(0);
+    setMidGain(0);
+    setTrebleGain(0);
+    setOverdriveGain(0);
+    setReverbEnabled(false);
+    setReverbDepth(35);
+    toast.success("MONARCH DSP: EQ & FX reset to flat");
   };
 
   const initAudioContext = () => {
@@ -598,66 +619,80 @@ function ShadowPlayerPage() {
     const ctx = new AudioContextClass();
     audioContextRef.current = ctx;
 
+    const preAnalyser = ctx.createAnalyser();
+    preAnalyser.fftSize = 256;
+    preAnalyserRef.current = preAnalyser;
+
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
     analyserRef.current = analyser;
     (window as any).audioAnalyser = analyser;
 
+    const params = computeEffectiveDspParams({
+      dspEnabled,
+      mobileAudioMode,
+      monarchMode,
+      bassGain,
+      midGain,
+      trebleGain,
+      overdriveGain,
+      reverbEnabled,
+      reverbDepth,
+    });
+
     const bass = ctx.createBiquadFilter();
-    bass.type = "peaking";
-    bass.frequency.value = 100;
-    bass.Q.value = 1.0;
-    const effectiveBass = monarchMode
-      ? Math.max(15, dspEnabled && !mobileAudioMode ? bassGain + 8 : 15)
-      : (dspEnabled && !mobileAudioMode ? bassGain : 0);
-    bass.gain.value = effectiveBass;
+    bass.type = "lowshelf";
+    bass.frequency.value = 110;
+    bass.gain.value = params.bassDb;
     bassFilterRef.current = bass;
 
     const mid = ctx.createBiquadFilter();
     mid.type = "peaking";
     mid.frequency.value = 1000;
-    mid.Q.value = 1.0;
-    const effectiveMid = monarchMode
-      ? Math.min(-2, dspEnabled && !mobileAudioMode ? midGain - 3 : -2)
-      : (dspEnabled && !mobileAudioMode ? midGain : 0);
-    mid.gain.value = effectiveMid;
+    mid.Q.value = 0.9;
+    mid.gain.value = params.midDb;
     midFilterRef.current = mid;
 
     const treble = ctx.createBiquadFilter();
-    treble.type = "peaking";
-    treble.frequency.value = 5000;
-    treble.Q.value = 1.0;
-    const effectiveTreble = monarchMode
-      ? Math.max(4, dspEnabled && !mobileAudioMode ? trebleGain + 2 : 4)
-      : (dspEnabled && !mobileAudioMode ? trebleGain : 0);
-    treble.gain.value = effectiveTreble;
+    treble.type = "highshelf";
+    treble.frequency.value = 4500;
+    treble.gain.value = params.trebleDb;
     trebleFilterRef.current = treble;
 
-    // WaveShaper for Monarch Overdrive saturation
+    const preDriveGain = ctx.createGain();
+    preDriveGain.gain.value = params.preDriveGain;
+    preDriveGainRef.current = preDriveGain;
+
     const waveShaper = ctx.createWaveShaper();
     waveShaper.oversample = "2x";
-    const initialDrive = monarchMode
-      ? Math.max(overdriveGain, 5.0)
-      : (dspEnabled && !mobileAudioMode ? overdriveGain : 0);
-    waveShaper.curve = makeOverdriveCurve(initialDrive);
+    waveShaper.curve = makeOverdriveCurve(params.drive);
     waveShaperRef.current = waveShaper;
 
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-24, ctx.currentTime);
-    compressor.knee.setValueAtTime(30, ctx.currentTime);
-    compressor.ratio.setValueAtTime(12, ctx.currentTime);
-    compressor.attack.setValueAtTime(0.003, ctx.currentTime);
-    compressor.release.setValueAtTime(0.25, ctx.currentTime);
-    compressorRef.current = compressor;
+    const postDriveGain = ctx.createGain();
+    postDriveGain.gain.value = params.postDriveGain;
+    postDriveGainRef.current = postDriveGain;
 
-    // Simple Feedback Delay for Dungeon Reverb
-    const delay = ctx.createDelay();
-    delay.delayTime.value = 0.18;
-    const feedback = ctx.createGain();
-    feedback.gain.value = 0.35;
+    // Transparent safety peak limiter (-2 dB threshold) — prevents digital clipping without squashing EQ boosts
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.setValueAtTime(-2, ctx.currentTime);
+    limiter.knee.setValueAtTime(6, ctx.currentTime);
+    limiter.ratio.setValueAtTime(20, ctx.currentTime);
+    limiter.attack.setValueAtTime(0.002, ctx.currentTime);
+    limiter.release.setValueAtTime(0.15, ctx.currentTime);
+    compressorRef.current = limiter;
 
-    delay.connect(feedback);
-    feedback.connect(delay);
+    // Real stereo ConvolverNode for Dungeon Reverb
+    const convolver = ctx.createConvolver();
+    convolver.buffer = createDungeonImpulseResponse(ctx, 2.4, 2.8);
+    convolverRef.current = convolver;
+
+    const dryGain = ctx.createGain();
+    dryGain.gain.value = params.reverbDry;
+    dryGainRef.current = dryGain;
+
+    const wetGain = ctx.createGain();
+    wetGain.gain.value = params.reverbWet;
+    reverbRef.current = wetGain;
 
     try {
       const source = ctx.createMediaElementSource(audio);
@@ -667,108 +702,103 @@ function ShadowPlayerPage() {
       normGain.gain.value = 1.0;
       normalizationGainRef.current = normGain;
 
-      // Routing: source -> bass -> mid -> treble -> waveShaper -> compressor -> normGain -> analyser -> destination
-      source.connect(bass);
+      // Signal chain:
+      // source -> preAnalyser -> normGain -> bass -> mid -> treble -> preDriveGain -> waveShaper -> postDriveGain
+      // -> [dryGain + convolver -> wetGain] -> limiter -> analyser -> destination
+      source.connect(preAnalyser);
+      preAnalyser.connect(normGain);
+      normGain.connect(bass);
       bass.connect(mid);
       mid.connect(treble);
-      treble.connect(waveShaper);
-      waveShaper.connect(compressor);
-      compressor.connect(normGain);
-      normGain.connect(analyser);
+      treble.connect(preDriveGain);
+      preDriveGain.connect(waveShaper);
+      waveShaper.connect(postDriveGain);
 
-      // Create Dry/Wet mix for reverb
-      const wetGain = ctx.createGain();
-      const isReverbActive = reverbEnabled || (dspEnabled && reverbDepth > 0);
-      const targetDepth = isReverbActive ? reverbDepth / 100 : 0;
-      const initialWet = (dspEnabled || monarchMode) && !mobileAudioMode ? targetDepth : 0.0;
-      wetGain.gain.value = initialWet;
-      reverbRef.current = wetGain;
+      postDriveGain.connect(dryGain);
+      dryGain.connect(limiter);
 
+      postDriveGain.connect(convolver);
+      convolver.connect(wetGain);
+      wetGain.connect(limiter);
+
+      limiter.connect(analyser);
       analyser.connect(ctx.destination);
-      analyser.connect(delay);
-      delay.connect(wetGain);
-      wetGain.connect(ctx.destination);
     } catch (err) {
       console.error("Failed to connect Web Audio API:", err);
     }
   };
 
-  // Synchronize settings changes with active Web Audio nodes
+  // Unified real-time DSP parameter sync
   useEffect(() => {
-    if (bassFilterRef.current) {
-      const effectiveBass = monarchMode
-        ? Math.max(15, dspEnabled && !mobileAudioMode ? bassGain + 8 : 15)
-        : (dspEnabled && !mobileAudioMode ? bassGain : 0);
-      bassFilterRef.current.gain.setValueAtTime(
-        effectiveBass,
-        audioContextRef.current?.currentTime || 0,
-      );
+    const ctx = audioContextRef.current;
+    const params = computeEffectiveDspParams({
+      dspEnabled,
+      mobileAudioMode,
+      monarchMode,
+      bassGain,
+      midGain,
+      trebleGain,
+      overdriveGain,
+      reverbEnabled,
+      reverbDepth,
+    });
+
+    if (ctx) {
+      if (params.active && ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime;
+      const tc = 0.015;
+      bassFilterRef.current?.gain.setTargetAtTime(params.bassDb, now, tc);
+      midFilterRef.current?.gain.setTargetAtTime(params.midDb, now, tc);
+      trebleFilterRef.current?.gain.setTargetAtTime(params.trebleDb, now, tc);
+      preDriveGainRef.current?.gain.setTargetAtTime(params.preDriveGain, now, tc);
+      postDriveGainRef.current?.gain.setTargetAtTime(params.postDriveGain, now, tc);
+      if (waveShaperRef.current) {
+        waveShaperRef.current.curve = makeOverdriveCurve(params.drive);
+      }
+      dryGainRef.current?.gain.setTargetAtTime(params.reverbDry, now, tc);
+      reverbRef.current?.gain.setTargetAtTime(params.reverbWet, now, tc);
     }
+
     if (isLoadedRef.current) {
       localStorage.setItem("slplayer-dsp-bass", String(bassGain));
-    }
-  }, [bassGain, dspEnabled, monarchMode, mobileAudioMode]);
-
-  useEffect(() => {
-    if (midFilterRef.current) {
-      const effectiveMid = monarchMode
-        ? Math.min(-2, dspEnabled && !mobileAudioMode ? midGain - 3 : -2)
-        : (dspEnabled && !mobileAudioMode ? midGain : 0);
-      midFilterRef.current.gain.setValueAtTime(
-        effectiveMid,
-        audioContextRef.current?.currentTime || 0,
-      );
-    }
-    if (isLoadedRef.current) {
       localStorage.setItem("slplayer-dsp-mid", String(midGain));
-    }
-  }, [midGain, dspEnabled, monarchMode, mobileAudioMode]);
-
-  useEffect(() => {
-    if (trebleFilterRef.current) {
-      const effectiveTreble = monarchMode
-        ? Math.max(4, dspEnabled && !mobileAudioMode ? trebleGain + 2 : 4)
-        : (dspEnabled && !mobileAudioMode ? trebleGain : 0);
-      trebleFilterRef.current.gain.setValueAtTime(
-        effectiveTreble,
-        audioContextRef.current?.currentTime || 0,
-      );
-    }
-    if (isLoadedRef.current) {
       localStorage.setItem("slplayer-dsp-treble", String(trebleGain));
-    }
-  }, [trebleGain, dspEnabled, monarchMode, mobileAudioMode]);
-
-  useEffect(() => {
-    if (waveShaperRef.current) {
-      const effectiveDrive = monarchMode
-        ? Math.max(overdriveGain, 5.0)
-        : (dspEnabled && !mobileAudioMode ? overdriveGain : 0);
-      waveShaperRef.current.curve = makeOverdriveCurve(effectiveDrive);
-    }
-    if (isLoadedRef.current) {
       localStorage.setItem("slplayer-dsp-overdrive", String(overdriveGain));
-    }
-  }, [overdriveGain, dspEnabled, monarchMode, mobileAudioMode]);
-
-  useEffect(() => {
-    if (reverbRef.current) {
-      const isReverbActive = reverbEnabled || (dspEnabled && reverbDepth > 0);
-      const targetDepth = isReverbActive ? reverbDepth / 100 : 0;
-      const wetGain = monarchMode
-        ? Math.min(1.0, targetDepth + 0.15)
-        : targetDepth;
-      reverbRef.current.gain.setValueAtTime(
-        (dspEnabled || monarchMode) && !mobileAudioMode ? wetGain : 0,
-        audioContextRef.current?.currentTime || 0,
-      );
-    }
-    if (isLoadedRef.current) {
       localStorage.setItem("slplayer-dsp-reverb", String(reverbEnabled));
       localStorage.setItem("slplayer-dsp-reverb-depth", String(reverbDepth));
       localStorage.setItem("slplayer-dsp-enabled", String(dspEnabled));
     }
-  }, [reverbEnabled, reverbDepth, dspEnabled, monarchMode, mobileAudioMode]);
+  }, [
+    bassGain,
+    midGain,
+    trebleGain,
+    overdriveGain,
+    reverbEnabled,
+    reverbDepth,
+    dspEnabled,
+    monarchMode,
+    mobileAudioMode,
+  ]);
+
+  // Expose live DSP inspection helper for verification
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    (window as any).__shadowDspDebug = () => ({
+      ctxState: audioContextRef.current?.state ?? "uninitialized",
+      bass: bassFilterRef.current?.gain.value ?? null,
+      bassType: bassFilterRef.current?.type ?? null,
+      mid: midFilterRef.current?.gain.value ?? null,
+      treble: trebleFilterRef.current?.gain.value ?? null,
+      trebleType: trebleFilterRef.current?.type ?? null,
+      preDrive: preDriveGainRef.current?.gain.value ?? null,
+      reverbWet: reverbRef.current?.gain.value ?? null,
+      limiterThreshold: compressorRef.current?.threshold.value ?? null,
+      mobileAudioMode,
+      dspEnabled,
+    });
+  }, [mobileAudioMode, dspEnabled]);
 
   useEffect(() => {
     if (isLoadedRef.current) {
@@ -1001,7 +1031,7 @@ function ShadowPlayerPage() {
     const timeDomainData = new Uint8Array(256); // match analyser.fftSize
 
     const tick = () => {
-      const analyser = analyserRef.current;
+      const analyser = preAnalyserRef.current ?? analyserRef.current;
       const normGain = normalizationGainRef.current;
       const ctx = audioContextRef.current;
 
@@ -1127,7 +1157,7 @@ function ShadowPlayerPage() {
     let marqueeOffset = 0;
 
     const render = () => {
-      const analyser = analyserRef.current;
+      const analyser = preAnalyserRef.current ?? analyserRef.current;
       if (analyser) {
         analyser.getByteFrequencyData(frequencyData);
       } else {
@@ -1342,9 +1372,34 @@ function ShadowPlayerPage() {
     }
   };
 
-  const handlePlay = (t: Track) => {
+  const resolveGateById = (id: string | null): Gate => {
+    if (id === ALL_SONGS_GATE_ID) return allSongsGate;
+    if (id) {
+      const found = gates.find((g) => g.id === id);
+      if (found) return found;
+    }
+    return allSongsGate;
+  };
+
+  const getPlayableTracks = (tracks: Track[]): Track[] =>
+    tracks.filter((t) => !isOffline || isTrackAvailableOffline(t, cachedTrackIds));
+
+  const handlePlay = (t: Track, sourceGateOverride?: Gate) => {
+    const sourceGate =
+      sourceGateOverride ?? (activeGateId ? activeGate : allSongsGate);
+    const playable = getPlayableTracks(sourceGate.tracks);
+    const baseTracks = playable.length > 0 ? playable : [t];
+    const nextQueue =
+      isQueueShuffled || shuffle
+        ? buildShuffledQueue(baseTracks, t.id)
+        : buildSequentialQueue(baseTracks, t.id);
+
     setGlobalShuffleActive(false);
-    setActiveQueueGateId(activeGateId);
+    setPlaybackQueue(nextQueue);
+    setQueueIndex(0);
+    setQueueSourceGateId(sourceGate.id);
+    setQueueSourceName(sourceGate.name);
+    setActiveQueueGateId(sourceGate.id);
     setActiveTrack(t);
     setPlayedShuffleIds([t.id]);
     setPlaying(true);
@@ -1352,42 +1407,86 @@ function ShadowPlayerPage() {
     playTrackSync(t);
   };
 
-  const handleGlobalShuffle = () => {
-    const playable = allGateTracks.filter(
-      (t) => !isOffline || isTrackAvailableOffline(t, cachedTrackIds),
-    );
+  const handleContextShuffle = (targetGate?: Gate) => {
+    const resolvedGate =
+      targetGate ??
+      (activeGateId && activeGate.tracks.length > 0 ? activeGate : allSongsGate);
+    const playable = getPlayableTracks(resolvedGate.tracks);
     if (playable.length === 0) {
-      toast.error("SYSTEM ERROR: No tracks cached for offline use");
+      toast.error(`SYSTEM ERROR: No tracks available in ${resolvedGate.name}`);
       return;
     }
-    const randomTrack = playable[Math.floor(Math.random() * playable.length)];
-    setGlobalShuffleActive(true);
-    setActiveQueueGateId(null);
-    setActiveTrack(randomTrack);
-    setPlayedShuffleIds([randomTrack.id]);
+    const shuffled = buildShuffledQueue(playable);
+    const firstTrack = shuffled[0];
+    setPlaybackQueue(shuffled);
+    setQueueIndex(0);
+    setQueueSourceGateId(resolvedGate.id);
+    setQueueSourceName(resolvedGate.name);
+    setActiveQueueGateId(resolvedGate.id);
+    setIsQueueShuffled(true);
+    setShuffle(true);
+    setGlobalShuffleActive(resolvedGate.id === ALL_SONGS_GATE_ID);
+    setActiveTrack(firstTrack);
+    setPlayedShuffleIds([firstTrack.id]);
     setPlaying(true);
     openPlayer();
-    playTrackSync(randomTrack);
-    toast.success("SYSTEM SHUFFLE: All gates randomized");
+    playTrackSync(firstTrack);
+    toast.success(`SHUFFLE: ${resolvedGate.name} (${shuffled.length} tracks)`);
   };
 
-  const handleGateShuffle = () => {
-    const playable = activeGate.tracks.filter(
-      (t) => !isOffline || isTrackAvailableOffline(t, cachedTrackIds),
-    );
-    if (playable.length === 0) {
-      toast.error("SYSTEM ERROR: No tracks available in this gate");
+  const handleGlobalShuffle = () => handleContextShuffle();
+
+  const handleGateShuffle = () => handleContextShuffle(activeGate);
+
+  const handleToggleShuffle = () => {
+    if (!activeTrack) {
+      const next = !isQueueShuffled;
+      setIsQueueShuffled(next);
+      setShuffle(next);
       return;
     }
-    const randomTrack = playable[Math.floor(Math.random() * playable.length)];
-    setGlobalShuffleActive(false);
-    setActiveQueueGateId(activeGate.id);
-    setActiveTrack(randomTrack);
-    setPlayedShuffleIds([randomTrack.id]);
+    const sourceGate = resolveGateById(queueSourceGateId ?? activeGateId);
+    const playable = getPlayableTracks(sourceGate.tracks);
+    const baseTracks = playable.length > 0 ? playable : playbackQueue;
+
+    if (!isQueueShuffled) {
+      const shuffled = buildShuffledQueue(baseTracks, activeTrack.id);
+      setPlaybackQueue(shuffled);
+      setQueueIndex(0);
+      setQueueSourceGateId(sourceGate.id);
+      setQueueSourceName(sourceGate.name);
+      setIsQueueShuffled(true);
+      setShuffle(true);
+      toast.success(`SHUFFLE ON: ${sourceGate.name}`);
+    } else {
+      const sequential = unshuffleQueueKeepingCurrent(baseTracks, activeTrack);
+      setPlaybackQueue(sequential);
+      setQueueIndex(0);
+      setQueueSourceGateId(sourceGate.id);
+      setQueueSourceName(sourceGate.name);
+      setIsQueueShuffled(false);
+      setShuffle(false);
+      setGlobalShuffleActive(false);
+      toast.success(`SHUFFLE OFF: ${sourceGate.name} order restored`);
+    }
+  };
+
+  const handleSelectQueueIndex = (idx: number) => {
+    const target = playbackQueue[idx];
+    if (!target) return;
+    setQueueIndex(idx);
+    setActiveTrack(target);
     setPlaying(true);
-    openPlayer();
-    playTrackSync(randomTrack);
-    toast.success(`GATE SHUFFLE: ${activeGate.name}`);
+    playTrackSync(target);
+  };
+
+  const handleReorderUpcoming = (newUpcoming: Track[]) => {
+    setPlaybackQueue((prev) => reorderUpcomingTracks(prev, queueIndex, newUpcoming));
+  };
+
+  const handleRemoveFromQueue = (idx: number) => {
+    if (idx <= queueIndex) return;
+    setPlaybackQueue((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleToggle = () => {
@@ -1432,6 +1531,36 @@ function ShadowPlayerPage() {
         audio.play().catch((err) => console.warn(err));
       }
       return;
+    }
+
+    if (playbackQueue.length > 0) {
+      let nextIdx = queueIndex + 1;
+      if (nextIdx >= playbackQueue.length) {
+        if (isAutoEnd === true && repeatMode === "none") {
+          setPlaying(false);
+          if (audio) {
+            audio.pause();
+            audio.currentTime = 0;
+          }
+          return;
+        }
+        nextIdx = 0;
+      }
+      const nextTrack = playbackQueue[nextIdx];
+      if (nextTrack) {
+        if (nextTrack.id === activeTrack.id) {
+          if (audio) {
+            audio.currentTime = 0;
+            audio.play().catch((err) => console.warn("Track loop replay failed:", err));
+          }
+        } else {
+          setQueueIndex(nextIdx);
+          setActiveTrack(nextTrack);
+          setPlaying(true);
+          playTrackSync(nextTrack);
+        }
+        return;
+      }
     }
 
     let nextTrack: Track | null = null;
@@ -1556,6 +1685,33 @@ function ShadowPlayerPage() {
 
   const handlePrev = () => {
     if (!activeTrack) return;
+    const audio = audioRef.current;
+    if (audio && audio.currentTime > 3) {
+      audio.currentTime = 0;
+      setCurrentTime(0);
+      return;
+    }
+
+    if (playbackQueue.length > 0) {
+      const prevIdx = queueIndex > 0 ? queueIndex - 1 : playbackQueue.length - 1;
+      const prevTrack = playbackQueue[prevIdx];
+      if (prevTrack) {
+        if (prevTrack.id === activeTrack.id) {
+          if (audio) {
+            audio.currentTime = 0;
+            setCurrentTime(0);
+            audio.play().catch((err) => console.warn("Prev track loop replay failed:", err));
+          }
+        } else {
+          setQueueIndex(prevIdx);
+          setActiveTrack(prevTrack);
+          setPlaying(true);
+          playTrackSync(prevTrack);
+        }
+        return;
+      }
+    }
+
     let prevTrack: Track | null = null;
 
     if (globalShuffleActive) {
@@ -1943,14 +2099,16 @@ function ShadowPlayerPage() {
   }, [systemActive]);
 
   const playingGateName = useMemo(() => {
+    if (queueSourceName) {
+      return isQueueShuffled ? `${queueSourceName} // SHUFFLED` : queueSourceName;
+    }
     if (globalShuffleActive) return "GLOBAL SHUFFLE";
-    if (activeQueueGateId === ALL_SONGS_GATE_ID) return allSongsGate.name;
     if (!activeTrack) return activeGate.name;
     return (
       gates.find((g) => g.tracks.some((t) => t.id === activeTrack.id))?.name ||
       activeGate.name
     );
-  }, [activeTrack, gates, activeGate, globalShuffleActive, activeQueueGateId, allSongsGate.name]);
+  }, [activeTrack, gates, activeGate, globalShuffleActive, queueSourceName, isQueueShuffled]);
 
   // ─── Offline mode: render simple flat player only for Web PWA, NOT native Android! ───
   if (isOffline && hasMounted && !isNativeAndroid()) {
@@ -2014,7 +2172,8 @@ function ShadowPlayerPage() {
           bgIntensity={bgIntensity}
           setBgIntensity={setBgIntensity}
           dspEnabled={dspEnabled}
-          setDspEnabled={setDspEnabled}
+          setDspEnabled={handleSetDspEnabled}
+          onResetDsp={handleResetDsp}
           bassGain={bassGain}
           setBassGain={setBassGain}
           midGain={midGain}
@@ -2182,6 +2341,8 @@ function ShadowPlayerPage() {
                           gates={gates}
                           allSongsGate={allSongsGate}
                           activeId={activeGateId}
+                          activeGateName={activeGateId ? activeGate.name : null}
+                          hasActiveGateTracks={activeGateId ? activeGate.tracks.length > 0 : false}
                           onSelect={handleSelectGate}
                           isOffline={isOffline}
                           cachedTrackIds={cachedTrackIds}
@@ -2277,17 +2438,8 @@ function ShadowPlayerPage() {
                           currentTime={currentTime}
                           duration={duration}
                           onSeek={handleSeek}
-                          shuffle={globalShuffleActive || shuffle}
-                          onToggleShuffle={() => {
-                            if (globalShuffleActive) {
-                              setGlobalShuffleActive(false);
-                              toast.success(
-                                "SYSTEM SHUFFLE: Returned to gate queue",
-                              );
-                            } else {
-                              setShuffle(!shuffle);
-                            }
-                          }}
+                          shuffle={isQueueShuffled || shuffle}
+                          onToggleShuffle={handleToggleShuffle}
                           repeatMode={repeatMode}
                           onToggleRepeat={() =>
                             setRepeatMode((prev) =>
@@ -2315,6 +2467,13 @@ function ShadowPlayerPage() {
                           onPickGate={handleSelectGate}
                           isOffline={isOffline}
                           cachedTrackIds={cachedTrackIds}
+                          queue={playbackQueue}
+                          currentIndex={queueIndex}
+                          sourceName={queueSourceName}
+                          isShuffled={isQueueShuffled}
+                          onSelectIndex={handleSelectQueueIndex}
+                          onReorderUpcoming={handleReorderUpcoming}
+                          onRemoveFromQueue={handleRemoveFromQueue}
                         />
                       </div>
                       {/* Mobile drawer trigger */}
@@ -2325,6 +2484,13 @@ function ShadowPlayerPage() {
                           onPlay={handlePlay}
                           isOffline={isOffline}
                           cachedTrackIds={cachedTrackIds}
+                          queue={playbackQueue}
+                          currentIndex={queueIndex}
+                          sourceName={queueSourceName}
+                          isShuffled={isQueueShuffled}
+                          onSelectIndex={handleSelectQueueIndex}
+                          onReorderUpcoming={handleReorderUpcoming}
+                          onRemoveFromQueue={handleRemoveFromQueue}
                         />
                       </div>
                     </motion.div>
@@ -2349,7 +2515,8 @@ function ShadowPlayerPage() {
             bgIntensity={bgIntensity}
             setBgIntensity={setBgIntensity}
             dspEnabled={dspEnabled}
-            setDspEnabled={setDspEnabled}
+            setDspEnabled={handleSetDspEnabled}
+            onResetDsp={handleResetDsp}
             bassGain={bassGain}
             setBassGain={setBassGain}
             midGain={midGain}

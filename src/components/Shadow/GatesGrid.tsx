@@ -9,6 +9,8 @@ type Props = {
   gates: Gate[];
   allSongsGate?: Gate;
   activeId: string | null;
+  activeGateName?: string | null;
+  hasActiveGateTracks?: boolean;
   onSelect: (g: Gate) => void;
   isOffline?: boolean;
   cachedTrackIds?: Set<string>;
@@ -82,6 +84,8 @@ export function GatesGrid({
   gates,
   allSongsGate,
   activeId,
+  activeGateName,
+  hasActiveGateTracks = false,
   onSelect,
   isOffline = false,
   cachedTrackIds = new Set(),
@@ -109,7 +113,9 @@ export function GatesGrid({
               )}
             >
               <Shuffle className="h-3 w-3" />
-              SYSTEM SHUFFLE
+              {activeId && hasActiveGateTracks && activeGateName
+                ? `SHUFFLE: ${activeGateName}`
+                : "SHUFFLE ALL"}
             </button>
           )}
           {onCreateGate && (
