@@ -68,8 +68,6 @@ async function main() {
           "node",
           "--remote-components",
           "ejs:npm",
-          "--extractor-args",
-          "youtube:player_client=web_embedded,android",
           "--restrict-filenames",
           "--no-simulate",
           "--no-post-overwrites",

@@ -229,7 +229,7 @@ export function YouTubeSearchDrawer({ isOpen, onClose, apiBase, downloads }: Pro
                                 </span>
                               )}
                               {dl.status === "failed" && (
-                                <span className="text-red-500 flex items-center gap-1" title={dl.error}>
+                                <span className="text-red-500 flex items-center gap-1 max-w-full truncate" title={dl.error}>
                                   <AlertCircle className="h-3 w-3" /> FAILED
                                 </span>
                               )}

@@ -28,6 +28,9 @@ type Props = {
   setMobileAudioMode?: (enabled: boolean) => void;
   onResetDsp?: () => void;
   isMobile?: boolean;
+  backendHost?: string;
+  onBackendHostChange?: (host: string) => void;
+  onSaveBackendHost?: (host: string) => void;
 };
 
 const CURSOR_OPTIONS = [
@@ -97,6 +100,9 @@ export function SettingsDrawer({
   setMobileAudioMode,
   onResetDsp,
   isMobile = false,
+  backendHost = "",
+  onBackendHostChange,
+  onSaveBackendHost,
 }: Props) {
   return (
     <AnimatePresence>
@@ -140,6 +146,36 @@ export function SettingsDrawer({
             </div>
 
             <div className="flex-1 space-y-8 pr-1">
+              {isMobile && (
+                <div className="space-y-3">
+                  <div className="font-display text-[11px] text-primary tracking-[0.2em] border-b border-border/10 pb-1.5">
+                    PC DOWNLOAD SERVER
+                  </div>
+                  <label className="block space-y-2 font-mono text-[10px] text-muted-foreground">
+                    <span>PC ADDRESS ON YOUR WI-FI</span>
+                    <input
+                      type="text"
+                      value={backendHost}
+                      onChange={(event) => onBackendHostChange?.(event.target.value)}
+                      placeholder="192.168.1.25"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      className="w-full bg-background/60 border border-primary/30 px-3 py-2 text-foreground outline-none focus:border-primary"
+                    />
+                  </label>
+                  <p className="font-mono text-[9px] leading-relaxed text-muted-foreground">
+                    Keep ShadowPlayer running on that PC. Save the address and reconnect to search and download tracks.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onSaveBackendHost?.(backendHost.trim())}
+                    className="w-full border border-primary/50 px-3 py-2 font-mono text-[10px] tracking-widest text-primary hover:bg-primary/10"
+                  >
+                    SAVE & RECONNECT
+                  </button>
+                </div>
+              )}
+
               {/* Section 1: Cursors (Desktop only) */}
               {!isMobile && (
                 <div className="space-y-3">

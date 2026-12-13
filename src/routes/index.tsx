@@ -25,6 +25,7 @@ import bgImage from "@/assets/shadow-bg.jpg";
 import { AnimatedBackground } from "@/components/Shadow/AnimatedBackground";
 import { SettingsDrawer } from "@/components/Shadow/SettingsDrawer";
 import { toast } from "sonner";
+import { Directory, Filesystem } from "@capacitor/filesystem";
 import { ExitConfirmDialog } from "@/components/Shadow/ExitConfirmDialog";
 import { CreateGateDialog } from "@/components/Shadow/CreateGateDialog";
 import { ConfirmDialog } from "@/components/Shadow/ConfirmDialog";
@@ -36,7 +37,7 @@ import {
   type OfflineCacheProgress,
 } from "@/components/Shadow/GlobalOfflineProgress";
 import { GateSelectDropdown } from "@/components/Shadow/GateSelectDropdown";
-import { getAudioUrl, isNativeAndroid, loadNativeAssignments, saveNativeAssignments, ShadowAudio } from "@/lib/storage/nativeLibrary";
+import { getAudioUrl, isNativeAndroid, loadNativeAssignments, saveNativeAssignments, loadNativeCustomTracks, saveNativeCustomTrack, ShadowAudio } from "@/lib/storage/nativeLibrary";
 import {
   buildSequentialQueue,
   buildShuffledQueue,
@@ -133,16 +134,17 @@ const fetchTracks = async (): Promise<Track[]> => {
   }
 
   try {
-    if (Array.isArray(data)) return data;
-
-    // Statically mapped format from file
-    return Object.entries(data).map(([id, t]: [string, any]) => ({
-      id,
-      index: "??",
-      title: t.title,
-      duration: "??",
-      filename: t.filename,
+    const tracks: Track[] = Array.isArray(data) ? data : Object.entries(data).map(([id, t]: [string, any]) => ({
+      id, index: "??", title: t.title, duration: "??", filename: t.filename,
     }));
+
+    if (isNativeAndroid()) {
+      const downloaded = await loadNativeCustomTracks();
+      const byId = new Map(tracks.map((track) => [track.id, track]));
+      downloaded.forEach((track) => byId.set(track.id, { ...byId.get(track.id), ...track }));
+      return Array.from(byId.values());
+    }
+    return tracks;
   } catch {
     return NEW_UNASSIGNED_TRACKS;
   }
@@ -514,6 +516,9 @@ function ShadowPlayerPage() {
   // Settings states
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [mobileBackendHost, setMobileBackendHost] = useState(() =>
+    typeof window === "undefined" ? "" : localStorage.getItem("slplayer-pc-host") || "",
+  );
   const [cursorMode, setCursorMode] = useState("monarch");
   const [globalDownloads, setGlobalDownloads] = useState<Record<string, import("@/components/Shadow/YouTubeSearchDrawer").DownloadStatus>>({});
   const [offlineCacheProgress, setOfflineCacheProgress] =
@@ -549,7 +554,6 @@ function ShadowPlayerPage() {
 
   useEffect(() => {
     if (!isLocalApp) return;
-    if (isNativeAndroid() && !isSearchOpen) return;
 
     const prevDownloads: Record<string, import("@/components/Shadow/YouTubeSearchDrawer").DownloadStatus> = {};
 
@@ -562,17 +566,41 @@ function ShadowPlayerPage() {
         const newDownloads: Record<string, import("@/components/Shadow/YouTubeSearchDrawer").DownloadStatus> = {};
         let triggerRefresh = false;
 
-        list.forEach((item: any) => {
+        for (const item of list) {
           newDownloads[item.videoId] = item;
           if (
             item.status === "completed" &&
             prevDownloads[item.videoId]?.status !== "completed"
           ) {
-            triggerRefresh = true;
-            toast.success(`SYSTEM: "${item.title}" successfully added and synced!`);
+            if (isNativeAndroid() && item.trackId && item.filename) {
+              try {
+                const path = `downloads/${item.filename}`;
+                await Filesystem.downloadFile({
+                  url: `${API_BASE}/api/stream/${encodeURIComponent(item.trackId)}?full=true`,
+                  path,
+                  directory: Directory.Data,
+                });
+                const { uri } = await Filesystem.getUri({ path, directory: Directory.Data });
+                await saveNativeCustomTrack({
+                  id: item.trackId,
+                  index: "NEW",
+                  title: item.title,
+                  duration: item.duration || "??",
+                  filename: item.filename,
+                  localUri: uri,
+                });
+                toast.success(`Saved "${item.title}" on this phone.`);
+              } catch (error) {
+                console.error("Failed to save download on phone:", error);
+                toast.error(`Could not save "${item.title}" on this phone.`);
+              }
+            } else {
+              triggerRefresh = true;
+              toast.success(`SYSTEM: "${item.title}" successfully added and synced!`);
+            }
           }
           prevDownloads[item.videoId] = item;
-        });
+        }
 
         setGlobalDownloads(newDownloads);
 
@@ -938,6 +966,13 @@ function ShadowPlayerPage() {
 
   const handleSyncOfflineCache = async () => {
     toast.success(`SYSTEM: All ${trackInventory.length} tracks are bundled natively for offline use.`);
+  };
+
+  const saveMobileBackendHost = (host: string) => {
+    const normalizedHost = host.trim();
+    setMobileBackendHost(normalizedHost);
+    localStorage.setItem("slplayer-pc-host", normalizedHost);
+    if (normalizedHost) window.location.reload();
   };
 
   // Update cached tracks list scanned from Service Worker
@@ -2191,6 +2226,9 @@ function ShadowPlayerPage() {
           mobileAudioMode={mobileAudioMode}
           setMobileAudioMode={handleSetMobileAudioMode}
           isMobile={isMobile}
+          backendHost={mobileBackendHost}
+          onBackendHostChange={setMobileBackendHost}
+          onSaveBackendHost={saveMobileBackendHost}
         />
       </div>
     );
@@ -2534,6 +2572,9 @@ function ShadowPlayerPage() {
             mobileAudioMode={mobileAudioMode}
             setMobileAudioMode={handleSetMobileAudioMode}
             isMobile={isMobile}
+            backendHost={mobileBackendHost}
+            onBackendHostChange={setMobileBackendHost}
+            onSaveBackendHost={saveMobileBackendHost}
           />
 
           <YouTubeSearchDrawer

@@ -378,6 +378,10 @@ function runGitCommands(commands, cwd, callback) {
 
 // Helper function to auto Git Sync safely
 function runGitSync(title) {
+  if (process.env.SHADOWPLAYER_DISABLE_GIT_SYNC === "1") {
+    console.log(`[SLPlayer Backend] Git Sync skipped by local configuration for: ${title}`);
+    return;
+  }
   console.log(`[SLPlayer Backend] Starting Git Sync for track: ${title}`);
   const gitDir = path.join(__dirname, "..");
   const commitMsg = `feat: add track ${title}`;
@@ -451,8 +455,6 @@ app.post("/api/youtube/download", express.json(), (req, res) => {
     "node",
     "--remote-components",
     "ejs:npm",
-    "--extractor-args",
-    "youtube:player_client=web_embedded,android",
     "--restrict-filenames",
     "--no-simulate",
     "--no-post-overwrites",
@@ -523,7 +525,7 @@ app.post("/api/youtube/download", express.json(), (req, res) => {
     if (code !== 0) {
       console.error(`[SLPlayer Backend] yt-dlp failed with code ${code}. Stderr: ${stderrData}`);
       activeDownloads[videoId].status = "failed";
-      activeDownloads[videoId].error = "yt-dlp failed to download audio";
+      activeDownloads[videoId].error = (stderrData.trim().split("\n").filter(Boolean).slice(-3).join(" ").slice(-400)) || `yt-dlp exited with code ${code}`;
       return;
     }
 
@@ -559,6 +561,8 @@ app.post("/api/youtube/download", express.json(), (req, res) => {
       .replace(/^-+|-+$/g, "");
 
     activeDownloads[videoId].title = title;
+    activeDownloads[videoId].trackId = trackId;
+    activeDownloads[videoId].filename = relativeFileName;
     activeDownloads[videoId].status = "analyzing";
     activeDownloads[videoId].progress = 100;
 
